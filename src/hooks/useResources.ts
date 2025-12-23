@@ -2,297 +2,262 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Resource } from '@/types/resources';
 import { useDownloadCounts } from '@/hooks/useDownloadCounts';
-import { supabase } from '@/integrations/supabase/client';
+import { fetchMciResources } from '@/lib/mciApi';
 
 type Category = Resource["category"];
 type Subcategory = Resource["subcategory"];
 
-// Utility to normalize numbers and words
-const numberWordMap: Record<string, string> = {
-  zero: "0",
-  one: "1",
-  two: "2",
-  three: "3",
-  four: "4",
-  five: "5",
-  six: "6",
-  seven: "7",
-  eight: "8",
-  nine: "9",
-  ten: "10",
-  eleven: "11",
-  twelve: "12",
-  thirteen: "13",
-  fourteen: "14",
-  fifteen: "15",
-  sixteen: "16",
-  seventeen: "17",
-  eighteen: "18",
-  nineteen: "19",
-  twenty: "20",
-};
-const digitWordMap: Record<string, string> = Object.fromEntries(
-  Object.entries(numberWordMap).map(([k, v]) => [v, k]),
-);
-const normalize = (str: string) => str.replace(/ /g, "%20");
-
-function normalizeText(text: string): string {
-  let normalized = text.toLowerCase();
-  // Replace number words with digits
-  for (const [word, digit] of Object.entries(numberWordMap)) {
-    normalized = normalized.replace(new RegExp(`\\b${word}\\b`, "g"), digit);
-  }
-  // Replace digits with number words
-  for (const [digit, word] of Object.entries(digitWordMap)) {
-    normalized = normalized.replace(new RegExp(`\\b${digit}\\b`, "g"), word);
-  }
-  return normalized;
-}
-
 export const useResources = () => {
-  const [resources, setResources] = useState<Resource[]>([]);
-  const { downloadCounts: externalDownloadCounts, incrementDownload } =
-    useDownloadCounts();
-  const [searchQuery, setSearchQuery] = useState("");
-  const [selectedCategory, setSelectedCategory] = useState<
-    Category | null | "favorites"
-  >(null);
-  const [selectedSubcategory, setSelectedSubcategory] = useState<string | null>(
-    null,
-  );
-  const [sortOrder, setSortOrder] = useState("newest");
-  const [isLoading, setIsLoading] = useState(true);
-  const [selectedResource, setSelectedResource] = useState<Resource | null>(
-    null,
-  );
-  const [isSearching, setIsSearching] = useState(false);
-  const [downloadCounts, setDownloadCounts] = useState<Record<number, number>>(
-    {},
-  );
-  const [lastAction, setLastAction] = useState<string>("");
-  const [loadedFonts, setLoadedFonts] = useState<string[]>([]);
-  // Pagination removed: fetch all resources at once
+    const [resources, setResources] = useState<Resource[]>([]);
+    const { downloadCounts: externalDownloadCounts, incrementDownload } =
+        useDownloadCounts();
+    const [searchQuery, setSearchQuery] = useState("");
+    const [selectedCategory, setSelectedCategory] = useState<
+        Category | null | "favorites"
+    >(null);
+    const [selectedSubcategory, setSelectedSubcategory] = useState<string | null>(
+        null,
+    );
+    const [sortOrder, setSortOrder] = useState("newest");
+    const [isLoading, setIsLoading] = useState(true);
+    const [selectedResource, setSelectedResource] = useState<Resource | null>(
+        null,
+    );
+    const [isSearching, setIsSearching] = useState(false);
+    const [lastAction, setLastAction] = useState<string>("");
+    const [loadedFonts, setLoadedFonts] = useState<string[]>([]);
 
-  const fetchResources = useCallback(async () => {
-    try {
-      setIsLoading(true);
-      let query = supabase.from("resources").select("*", { count: "exact" });
+    const fetchResources = useCallback(async () => {
+        try {
+            setIsLoading(true);
+            const response = await fetch('https://hamburger-api.powernplant101-c6b.workers.dev/all');
 
-      if (searchQuery) {
-        query = query.ilike('title', `%${searchQuery}%`);
-      }
-      if (selectedCategory && selectedCategory !== "favorites") {
-        query = query.eq("category", selectedCategory);
-      }
-      // Use eq for exact match on subcategory, ensuring correct type for Supabase query
-      if (
-        selectedSubcategory &&
-        selectedSubcategory !== "all" &&
-        // Ensure selectedSubcategory is a valid subcategory type
-        (["davinci", "adobe"] as const).includes(selectedSubcategory as any)
-      ) {
-        // Cast to the correct literal type for Supabase
-        query = query.eq(
-          "subcategory",
-          selectedSubcategory as "davinci" | "adobe",
-        );
-      }
+            if (!response.ok) {
+                throw new Error(`Failed to fetch resources: ${response.status}`);
+            }
 
-      switch (sortOrder) {
-        case "popular":
-          query = query.order("downloads", { ascending: false });
-          break;
-        case "a-z":
-          query = query.order("title", { ascending: true });
-          break;
-        case "z-a":
-          query = query.order("title", { ascending: false });
-          break;
-        case "newest":
-        default:
-          query = query.order("created_at", { ascending: false });
-          break;
-      }
+            const data = await response.json();
+            const allResources: Resource[] = [];
 
-      const { data, error } = await query;
+            // Parse the response which is { categories: { [categoryName]: FileObject[] } }
+            if (data && data.categories) {
+                Object.entries(data.categories).forEach(([category, files]: [string, any[]]) => {
+                    files.forEach(file => {
+                        // Derive subcategory from URL
+                        let subcategory: string | undefined = undefined;
+                        if (file.url) {
+                            if (file.url.includes('/adobe/')) subcategory = 'adobe';
+                            else if (file.url.includes('/davinci/')) subcategory = 'davinci';
+                            else if (file.url.includes('/PREVIEWS/')) subcategory = 'previews';
+                        }
 
-      if (error) {
-        console.error("Supabase error:", error);
-        throw error;
-      }
+                        const formattedTitle = file.title
+                            .replace(/_/g, ' ')
+                            .split(' ')
+                            .filter(Boolean)
+                            .map((word: string) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+                            .join(' ');
 
-      const newResources: Resource[] = (data || []).map((resource) => ({
-        ...resource,
-        downloads: 0, // Set all resources to have 0 downloads by default
-      }));
+                        allResources.push({
+                            id: file.id,
+                            title: formattedTitle,
+                            category: category as Category,
+                            subcategory,
+                            credit: file.credit,
+                            filetype: file.ext,
+                            download_url: file.url,
+                        });
+                    });
+                });
+            }
 
-      // Set full result set
-      setResources(newResources);
-    } catch (error) {
-      console.error("Error fetching resources:", error);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [searchQuery, selectedCategory, selectedSubcategory, sortOrder]);
+            // Fetch MCI resources
+            const mciResources = await fetchMciResources();
+            allResources.push(...mciResources);
 
-  // Initial load and filter changes
-  useEffect(() => {
-    fetchResources();
-  }, [searchQuery, selectedCategory, selectedSubcategory, sortOrder, fetchResources]);
+            setResources(allResources);
+        } catch (error) {
+            console.error("Error fetching resources:", error);
+        } finally {
+            setIsLoading(false);
+        }
+    }, []);
 
-  const handleSearchSubmit = useCallback((e?: React.FormEvent) => {
-    e?.preventDefault();
-    setIsLoading(true);
-    setIsSearching(true);
-    setLastAction("search");
-  }, []);
+    // Initial load
+    useEffect(() => {
+        fetchResources();
+    }, [fetchResources]);
 
-  const handleClearSearch = useCallback(() => {
-    setSearchQuery("");
-    setIsSearching(false);
-    setLastAction("clear");
-  }, []);
+    const handleSearchSubmit = useCallback((e?: React.FormEvent) => {
+        e?.preventDefault();
+        setIsSearching(true);
+        setLastAction("search");
+    }, []);
 
-  const handleCategoryChange = useCallback(
-    (category: Category | null | "favorites") => {
-      setIsLoading(true);
-      setSelectedCategory(category);
-      // When changing category, reset subcategory unless we're selecting 'presets'
-      if (category !== "presets") {
-        setSelectedSubcategory(null);
-      }
-      setLastAction("category");
-    },
-    [],
-  );
+    const handleClearSearch = useCallback(() => {
+        setSearchQuery("");
+        setIsSearching(false);
+        setLastAction("clear");
+    }, []);
 
-  const handleSubcategoryChange = useCallback(
-    (subcategory: Subcategory | "all" | null) => {
-      setIsLoading(true);
-      setSelectedSubcategory(subcategory);
-      setLastAction("subcategory");
-    },
-    [],
-  );
+    const handleCategoryChange = useCallback(
+        (category: Category | null | "favorites") => {
+            setSelectedCategory(category);
+            // When changing category, reset subcategory unless we're selecting 'presets'
+            if (category !== "presets") {
+                setSelectedSubcategory(null);
+            }
+            setLastAction("category");
+        },
+        [],
+    );
 
-  const handleSearch = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    setSearchQuery(e.target.value);
-    setLastAction("search");
-    if (e.target.value === "") {
-      setIsSearching(false);
-    } else {
-      setIsSearching(true);
-    }
-  }, []);
+    const handleSubcategoryChange = useCallback(
+        (subcategory: Subcategory | "all" | null) => {
+            setSelectedSubcategory(subcategory);
+            setLastAction("subcategory");
+        },
+        [],
+    );
 
-  // Check if we have resources in the current selected category
-  const hasCategoryResources = useMemo(() => {
-    if (!selectedCategory || selectedCategory === "favorites") return true;
-    return resources.some((resource) => resource.category === selectedCategory);
-  }, [resources, selectedCategory]);
+    const handleSearch = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+        setSearchQuery(e.target.value);
+        setLastAction("search");
+        if (e.target.value === "") {
+            setIsSearching(false);
+        } else {
+            setIsSearching(true);
+        }
+    }, []);
 
-  // Determine which resources to display based on filters
-  const filteredResources = useMemo(() => {
-    // With backend filtering, resources are already filtered.
-    // We might still need client side filtering for some cases, but for now this is simpler.
-    return resources;
-  }, [resources]);
+    // Check if we have resources in the current selected category
+    const hasCategoryResources = useMemo(() => {
+        if (!selectedCategory || selectedCategory === "favorites") return true;
+        return resources.some((resource) => resource.category === selectedCategory);
+    }, [resources, selectedCategory]);
 
-  const handleDownload = useCallback(
-    async (resource: Resource): Promise<boolean> => {
-      if (!resource) return false;
+    // Determine which resources to display based on filters and sorting
+    const filteredResources = useMemo(() => {
+        let result = [...resources];
 
-      // Use the download_url from the database if available, otherwise construct it
-      // let fileUrl = resource.download_url;
-      let fileUrl = "";
+        // Filter by Category
+        if (selectedCategory && selectedCategory !== "favorites") {
+            result = result.filter(r => r.category === selectedCategory);
+        } else if (selectedCategory === null && !searchQuery) {
+            // Exclude minecraft-icons from "All" tab unless searching
+            // If user is searching, they probably want to see matches from all categories including icons?
+            // The user request was "Don't show minecraft icons on the all resource tab".
+            // Usually "All" tab is the landing state.
+            // If I exclude it here, search might also exclude it if I don't be careful.
+            // But search filtering happens LATER in the code (lines 145+).
+            // If I filter `result` here, subsequent search filter works on reduced set.
+            // If the user wants search to find icons globally, I should only exclude if NOT searching?
+            // "Don't show minecraft icons on the all resource tab" implies the list view.
+            // Let's assume if they type "sword", they might want to see sword icons.
+            // So: if (selectedCategory === null && !searchQuery)
+            result = result.filter(r => r.category !== 'minecraft-icons');
+        }
 
-      if (!fileUrl) {
-        // Fallback to the old URL construction method
-        const titleLowered = normalize(resource.title.toLowerCase());
-        const creditName = resource.credit
-          ? encodeURIComponent(resource.credit)
-          : "";
-        const filetype = resource.filetype;
+        // Filter by Subcategory
+        if (selectedSubcategory && selectedSubcategory !== "all") {
+            result = result.filter(r => {
+                if (r.subcategory === selectedSubcategory) return true;
+                return false;
+            });
+        }
 
-        if (resource.category === "presets") {
-          const subcategory = resource.subcategory?.toLowerCase().trim();
-          if (subcategory === "adobe" || subcategory === "davinci") {
-            fileUrl = `https://raw.githubusercontent.com/Yxmura/resources_renderdragon/main/presets/${subcategory}/${titleLowered}${creditName ? `__${creditName}` : ""}.${filetype}`;
-          } else {
-            alert(
-              "Preset resource is missing a valid subcategory (adobe or davinci).",
+        // Filter by Search
+        if (searchQuery) {
+            const query = searchQuery.toLowerCase();
+            result = result.filter(r => r.title.toLowerCase().includes(query));
+        }
+
+        // Sort
+        switch (sortOrder) {
+            case "popular":
+                result.sort((a, b) => (externalDownloadCounts[b.id] || 0) - (externalDownloadCounts[a.id] || 0));
+                break;
+            case "a-z":
+                result.sort((a, b) => a.title.localeCompare(b.title));
+                break;
+            case "z-a":
+                result.sort((a, b) => b.title.localeCompare(a.title));
+                break;
+            case "newest":
+            default:
+                // Fallback to ID sort since we don't have dates, higher ID = newer usually
+                result.sort((a, b) => b.id - a.id);
+                break;
+        }
+
+        return result;
+    }, [resources, selectedCategory, selectedSubcategory, searchQuery, sortOrder, externalDownloadCounts]);
+
+    const handleDownload = useCallback(
+        async (resource: Resource): Promise<boolean> => {
+            if (!resource || !resource.download_url) return false;
+
+            const fileUrl = resource.download_url;
+            const filename = `${resource.title}.${resource.filetype || "file"}`;
+
+            const shouldForceDownload = ["presets", "images", "animations", "fonts", "music", "sfx", "minecraft-icons"].includes(
+                resource.category,
             );
-            return false;
-          }
-        } else if (resource.credit) {
-          fileUrl = `https://raw.githubusercontent.com/Yxmura/resources_renderdragon/main/${resource.category}/${titleLowered}__${creditName}.${filetype}`;
-        } else {
-          fileUrl = `https://raw.githubusercontent.com/Yxmura/resources_renderdragon/main/${resource.category}/${titleLowered}.${filetype}`;
-        }
-      }
 
-      if (!fileUrl) return false;
+            try {
+                if (shouldForceDownload) {
+                    const res = await fetch(fileUrl);
+                    if (!res.ok) throw new Error(`Failed to fetch: ${res.statusText}`);
+                    const blob = await res.blob();
 
-      const filename = `${resource.title}.${resource.filetype || "file"}`;
-      const shouldForceDownload = ["presets", "images"].includes(
-        resource.category,
-      );
+                    const a = document.createElement("a");
+                    a.href = URL.createObjectURL(blob);
+                    a.download = filename;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    URL.revokeObjectURL(a.href);
+                } else {
+                    const a = document.createElement("a");
+                    a.href = fileUrl;
+                    a.download = filename;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                }
 
-      try {
-        if (shouldForceDownload) {
-          const res = await fetch(fileUrl);
-          if (!res.ok) throw new Error(`Failed to fetch: ${res.statusText}`);
-          const blob = await res.blob();
+                incrementDownload(resource.id);
+                return true;
+            } catch (err) {
+                console.error("Download failed", err);
+                return false;
+            }
+        },
+        [incrementDownload],
+    );
 
-          const a = document.createElement("a");
-          a.href = URL.createObjectURL(blob);
-          a.download = filename;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          URL.revokeObjectURL(a.href);
-        } else {
-          // Let the browser handle the download (works well for audio, fonts, etc.)
-          const a = document.createElement("a");
-          a.href = fileUrl;
-          a.download = filename;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-        }
-
-        incrementDownload(resource.id);
-        return true;
-      } catch (err) {
-        console.error("Download failed", err);
-        return false;
-      }
-    },
-    [incrementDownload],
-  );
-
-  return {
-    resources,
-    selectedResource,
-    setSelectedResource,
-    searchQuery,
-    selectedCategory,
-    selectedSubcategory,
-    isLoading,
-    isSearching,
-    downloadCounts: externalDownloadCounts,
-    lastAction,
-    loadedFonts,
-    setLoadedFonts,
-    filteredResources,
-    hasCategoryResources,
-    handleSearchSubmit,
-    handleClearSearch,
-    handleCategoryChange,
-    handleSubcategoryChange,
-    sortOrder,
-    handleSortOrderChange: setSortOrder,
-    handleSearch,
-    handleDownload,
-  };
+    return {
+        resources,
+        selectedResource,
+        setSelectedResource,
+        searchQuery,
+        selectedCategory,
+        selectedSubcategory,
+        isLoading,
+        isSearching,
+        downloadCounts: externalDownloadCounts,
+        lastAction,
+        loadedFonts,
+        setLoadedFonts,
+        filteredResources,
+        hasCategoryResources,
+        handleSearchSubmit,
+        handleClearSearch,
+        handleCategoryChange,
+        handleSubcategoryChange,
+        sortOrder,
+        handleSortOrderChange: setSortOrder,
+        handleSearch,
+        handleDownload,
+    };
 };
